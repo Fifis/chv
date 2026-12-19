@@ -3,7 +3,7 @@ tryCatch(setwd("~/Dropbox/HSE/articles/el-convex-hull-violations/article-codes-p
 rm(list = ls())
 
 library(parallel)
-library(smoothemplik)  # Version 0.1.0: ExGEL1(), ExGEL2(), and GEL()
+library(smoothemplik)  # Version 0.1.0: ExGEL1(), ExGEL2(), GEL(), QEL(), and EEL()
 library(geometry)
 
 MC <- 10000     # Monte Carlo replications per design
@@ -95,7 +95,9 @@ stat1 <- function(x, m, H, method) -2*switch(method,
   ExEL1 = ExGEL1(x, mu = m, exgel.control = list(fmax = H)),
   ExEL2 = ExGEL2(x, mu = m, exgel.control = list(fmax = H)),
   AEL = GEL(x, mu = m, chull.fail = "adjusted2")$logelr,
-  BEL = GEL(x, mu = m, chull.fail = "balanced")$logelr)
+  BEL = GEL(x, mu = m, chull.fail = "balanced")$logelr,
+  QEL = QEL(x, mu = m)$logelr,
+  EEL = EEL(x, mu = m)$logelr)
 
 # Distance from the sample mean to the end of the confidence interval {m: stat1(x, m) <= cv} on one side;
 # Inf if the statistic stays below cv up to 2^40 standard deviations (bounded statistics such as AEL)
@@ -174,8 +176,12 @@ testEL <- function(seed = 1, d = 1) {
   # Pseudo-observations
   Wael <- sapply(dlist, function(x) GEL(x, mu = mu0, chull.fail = "adjusted2")$logelr)
   Wbel <- sapply(dlist, function(x) GEL(x, mu = mu0, chull.fail = "balanced")$logelr)
+  # Domain-expanding competitors: quartic EL (Corcoran, 1998), finite on the affine hull, and first-order
+  # extended EL (Tsao and Wu, 2013) with the composite expansion factor 1 + l/(2n); both use chi^2 calibration
+  Wqel <- sapply(dlist, function(x) QEL(x, mu = mu0)$logelr)
+  Weel <- sapply(dlist, function(x) EEL(x, mu = mu0)$logelr)
 
-  ELR <- -2*rbind(EL = Wel, ExEL1 = Wexel1, ExEL2 = Wexel2, AEL = Wael, BEL = Wbel)
+  ELR <- -2*rbind(EL = Wel, ExEL1 = Wexel1, ExEL2 = Wexel2, AEL = Wael, BEL = Wbel, QEL = Wqel, EEL = Weel)
   colnames(ELR) <- names(dlist)
 
   # The slowest part, the bootstrap
@@ -205,10 +211,10 @@ testEL <- function(seed = 1, d = 1) {
 
   # Coverage: the true value is covered if its statistic is finite and does not exceed the critical value
   q <- qchisq(pvec, df = d)
-  rows <- c(EL = "EL", ExEL1 = "ExEL1", ExEL2 = "ExEL2", AEL = "AEL", BEL = "BEL",
+  rows <- c(EL = "EL", ExEL1 = "ExEL1", ExEL2 = "ExEL2", AEL = "AEL", BEL = "BEL", QEL = "QEL", EEL = "EEL",
             EL_momBart = "EL", ExEL1_momBart = "ExEL1", ELCH_bootBart = "EL", ExEL1_bootBart = "ExEL1",
             ELinf_boot = "EL", ELCH_boot = "EL", ExEL1_boot = "ExEL1")
-  crit <- sapply(seq_along(dlist), function(i) rbind(EL = q, ExEL1 = q, ExEL2 = q, AEL = q, BEL = q,
+  crit <- sapply(seq_along(dlist), function(i) rbind(EL = q, ExEL1 = q, ExEL2 = q, AEL = q, BEL = q, QEL = q, EEL = q,
     EL_momBart = q*bmult[i], ExEL1_momBart = q*bmult[i], ELCH_bootBart = q*bmult0[i], ExEL1_bootBart = q*bmult1[i],
     ELinf_boot = bootcut[, "EL", i], ELCH_boot = bootcut[, "ELCH", i], ExEL1_boot = bootcut[, "ExEL1", i]), simplify = "array")
   dimnames(crit) <- list(names(rows), names(pvec), names(dlist))
@@ -287,7 +293,7 @@ dists <- c(N = "Normal", X = "Chi-squared", T = "Student t", L = "Log-normal")
 levs <- sprintf("%.2f", pvec)  # Nominal levels as column-name suffixes
 
 # Row labels for LaTeX
-tex.lab <- c(EL = "EL", ExEL1 = "ExEL1", ExEL2 = "ExEL2", AEL = "AEL", BEL = "BEL",
+tex.lab <- c(EL = "EL", ExEL1 = "ExEL1", ExEL2 = "ExEL2", AEL = "AEL", BEL = "BEL", QEL = "QEL", EEL = "EEL",
              EL_momBart = "EL$_{\\text{momBart}}$", ExEL1_momBart = "ExEL1$_{\\text{momBart}}$",
              ELCH_bootBart = "ELCH$_{\\text{bootBart}}$", ExEL1_bootBart = "ExEL1$_{\\text{bootBart}}$",
              ELinf_boot = "EL$_{\\text{boot}}^{\\infty}$", ELCH_boot = "ELCH$_{\\text{boot}}$", ExEL1_boot = "ExEL1$_{\\text{boot}}$")
@@ -326,7 +332,7 @@ for (sim in 1:2) {
   names(tabs) <- names(dists)
   
   # Tables in the paper
-  paper.rows <- c("EL", "ExEL1", "ExEL2", "AEL", "BEL", "ExEL1_momBart",
+  paper.rows <- c("EL", "ExEL1", "ExEL2", "AEL", "BEL", "QEL", "EEL", "ExEL1_momBart",
                   "ELCH_bootBart", "ExEL1_bootBart", "ELinf_boot", "ELCH_boot", "ExEL1_boot")
   for (D in names(tabs)) {
     cat("%", dists[D], "\n")
@@ -359,7 +365,38 @@ for (sim in 1:2) {
     bart.fallback = rowMeans(sapply(res, function(r) r$bartlett.fallback[des])),     # Bias-adjusted Bartlett factor abandoned
     b2.truncated  = rowMeans(sapply(res, function(r) r$b2.truncated[des])))
   print(round(100 * rates, 1))
-  
+
+  # Percentile bootstrap of ExEL2 (not tabulated): coverage from the stored cut-offs, and its .95 discordance with ExEL1_boot, %
+  cov2 <- simplify2array(lapply(res, function(r) sapply(des, function(j) is.finite(r$ELR["ExEL2", j]) & r$ELR["ExEL2", j] <= r$bootcut[, "ExEL2", j])))
+  cat("\nExEL2_boot coverage minus ExEL1_boot coverage, largest absolute value:", round(max(abs(apply(cov2, 1:2, mean) - cover["ExEL1_boot", , ])), 4), "\n")
+  print(round(100 * rowMeans(cov2["P0.95", , ] != sapply(res, function(r) r$cover["ExEL1_boot", "P0.95", des])), 1))
+
+  # Mean absolute coverage error over the 48 cells (or the 16 cells of the smallest n) and paired Monte Carlo standard errors of
+  # its differences, linearised over replications: MAE_A - MAE_B ~ mean_r sum_c {sign_A(c) I_A(c, r) - sign_B(c) I_B(c, r)} / #cells
+  C <- simplify2array(lapply(res, function(r) r$cover[, , des]))  # methods x levels x designs x replications
+  C <- abind::abind(C, ExEL2_boot = cov2, along = 1)
+  P <- apply(C, 1:3, mean)
+  nom <- matrix(pvec, nrow = length(pvec), ncol = length(des))
+  maeSE <- function(A, B, cols = seq_along(des)) {
+    sA <- sign(P[A, , cols] - nom[, cols])
+    sB <- sign(P[B, , cols] - nom[, cols])
+    X <- (apply(C[A, , cols, ], 3, function(x) sum(sA * x)) - apply(C[B, , cols, ], 3, function(x) sum(sB * x))) / length(sA)
+    mae <- c(mean(abs(P[A, , cols] - nom[, cols])), mean(abs(P[B, , cols] - nom[, cols])))
+    c(MAE.A = mae[1], MAE.B = mae[2], diff = mae[1] - mae[2], se = sd(X) / sqrt(MCd), ratio = abs(mae[1] - mae[2]) / (sd(X) / sqrt(MCd)))
+  }
+  small <- grep("1$", des)
+  mae.tab <- rbind(
+    t(sapply(c("ELinf_boot", "BEL", "EL", "ExEL2_boot"), function(B) maeSE("ExEL1_boot", B))),
+    t(sapply(c(ELinf_boot.small = "ELinf_boot", BEL.small = "BEL"), function(B) maeSE("ExEL1_boot", B, small))),
+    t(sapply(c(bB.BEL = "BEL", bB.ELCH_bootBart = "ELCH_bootBart", bB.ExEL1_momBart = "ExEL1_momBart", bB.AEL = "AEL"), function(B) maeSE("ExEL1_bootBart", B))))
+  cat("\nMean absolute coverage error: ExEL1_boot (or ExEL1_bootBart, rows bB.) against other methods\n")
+  print(round(mae.tab, 4))
+  # Cells where the extrapolated version covers less often, in replications
+  for (pr in list(c("ExEL1_boot", "ELCH_boot"), c("ExEL1_bootBart", "ELCH_bootBart"), c("ExEL1", "EL"))) {
+    d <- round(MCd * (P[pr[1], , ] - P[pr[2], , ]))
+    cat(pr[1], "below", pr[2], "in", sum(d < 0), "of", length(d), "cells, by at most", -min(0, d), "replications\n")
+  }
+
   # Power in 1D at the 95% level (rows = methods, columns = shifts in units of sigma/sqrt(n))
   if (sim == 1) {
     power <- Reduce(`+`, lapply(res, `[[`, "power")) / MCd

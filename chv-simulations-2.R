@@ -1,223 +1,231 @@
+# Over-identified linear IV model with binary instruments, after the design of Yang and Small (2012, Section 5)
 rm(list = ls())
-tryCatch(setwd("~/Dropbox/HSE/articles/el-convex-hull-violations/article-codes-plots"), error = function(e) return(NULL))  # The .rds files live here
 
 library(parallel)
-library(smoothemplik)  # Version 0.1.0: ExGEL1(), ExGEL2(), and GEL()
-library(pnd)
+library(smoothemplik)  # Version 0.1.0: EL(), ExGEL1(), ExGEL2(), GEL(), QEL(), and EEL()
 
-if (Sys.info()["user"] == "fifis") {  # Change your user name here!
-  ncores <- 4  # Set to 4 or 6 for modern personal computers
-  MC <- 4  # Simulations are slow; test 1 run per core
-} else {
-  ncores <- 100  # For a super-computer cluster only!
-  MC <- 10000
-}
-print(Sys.info())
+MC <- 10000     # Monte Carlo replications per design
+nbatch <- 10    # Results are saved after every MC/nbatch replications
+ncores <- 100   # Set to 4 or 6 for modern computers; 100 is for a super-computer cluster only!
 
-nbatch <- 10  # Results are saved after every MC/nbatch replications
-# Numbers of nearest neighbours that define the bandwidths; all are tried on the same sample in each seed.
-ks <- c(5, 6, 7, 9, 13, 19)
+ns <- c(30, 60, 120)  # Sample sizes; the instrument cells have fixed shares, so the smallest cell has 3, 6, 12 points
+cells <- c(`00` = 0.3, `01` = 0.4, `10` = 0.1, `11` = 0.2)  # Shares of (z1, z2), Table 1 of Yang and Small (2012)
+ptype <- c(0.15, 0.20, 0.35, 0.30)  # Types: smart and rich, rich, smart and poor, poor (their eq. 24)
+theta0 <- c(alpha = 0, beta = 1)
+beta.alt <- 0   # Power: the test of beta = beta.alt
+q <- 4          # Moments (1, z1, z2, z1*z2) times the residual; p = 2 parameters, q - p = 2 over-identifying restrictions
+crit <- c(J = qchisq(0.95, q - 2), beta = qchisq(0.95, 1))
+meths <- c("ExEL1", "ExEL2", "AEL", "QEL", "EEL", "CUE")
 
-
-# Bandwidth just below the L_inf distance to the (k+1)-th nearest other point: positive weights on the centre and k neighbours
-pickMinBW <- function(X, k, tol = 1e-12) {
-  X <- as.matrix(X)
-  n <- nrow(X)
-  k <- max(1, min(k, n - 1))
-
-  b <- sapply(seq_len(n), function(i) {
-    # L_inf distances from X_i
-    A  <- abs(sweep(X, 2, X[i, ], "-", check.margin = FALSE))
-    Di <- do.call(pmax, as.data.frame(A))
-    Di[i] <- Inf  # Exclude self
-    if (k < n - 1) {
-      return(sort(Di, partial = k + 1)[k + 1])
-    } else {
-      return(sort(Di, partial = n - 1)[n - 1])
-    }
-  })
-  b * (1 - tol)
+# Instruments are fixed by the design; types, ability, and noise are random.
+# Type 1 always takes the treatment, type 2 if z2 = 1, type 3 if z1 = 1, type 4 never (their Table 2).
+# Ability (types 1 and 3) raises the outcome and the take-up: w is endogenous, whereas E(u | z) = 0.
+genIV <- function(n) {
+  cnt <- round(n * cells)
+  z1 <- rep(c(0, 0, 1, 1), cnt)
+  z2 <- rep(c(0, 1, 0, 1), cnt)
+  v <- sample(1:4, n, replace = TRUE, prob = ptype)
+  w <- as.numeric(v == 1 | (v == 2 & z2 == 1) | (v == 3 & z1 == 1))
+  u <- as.numeric(v %in% c(1, 3)) - 0.5 + rnorm(n)
+  data.frame(y = theta0[["alpha"]] + theta0[["beta"]]*w + u, w = w, z1 = z1, z2 = z2)
 }
 
-genSELest <- function(seed = 1, cores = 1) {
-  n <- 100
+gIV <- function(theta, d) cbind(1, d$z1, d$z2, d$z1*d$z2) * (d$y - theta[1] - theta[2]*d$w)
+
+# Saturated instruments: EL is finite iff in every cell the residuals take both signs (or are zero)
+feasIV <- function(theta, d) {
+  r <- d$y - theta[1] - theta[2]*d$w
+  cell <- 2*d$z1 + d$z2
+  all(tapply(r, cell, function(x) (min(x) < 0 && max(x) > 0) || all(x == 0)))
+}
+
+# -2 log ELR of one criterion in the space of moments, at the hypothesised mean 0_q
+statIV <- function(theta, d, meth, fmax) {
+  if (any(!is.finite(theta))) return(Inf)
+  g <- gIV(theta, d)
+  m0 <- rep(0, q)
+  -2*switch(meth,
+    EL    = if (feasIV(theta, d)) EL(g, mu = m0)$logelr else -Inf,
+    ExEL1 = ExGEL1(g, mu = m0, exgel.control = list(fmax = fmax)),
+    ExEL2 = ExGEL2(g, mu = m0, exgel.control = list(fmax = fmax)),
+    AEL   = GEL(g, mu = m0, chull.fail = "adjusted")$logelr,
+    QEL   = QEL(g, mu = m0)$logelr,
+    EEL   = EEL(g, mu = m0)$logelr,
+    CUE   = GEL(g, mu = m0, type = "EuL")$logelr)
+}
+
+# Minimisation by BFGS with numerical gradients; an error (e.g. a non-finite value at the start) is a failure, code -1
+minIV <- function(fn, start) {
+  o <- tryCatch(optim(start, fn, method = "BFGS", control = list(maxit = 500, reltol = 1e-10)), error = function(e) NULL)
+  if (is.null(o)) return(c(setNames(rep(NA, length(start)), names(start)), value = Inf, conv = -1))
+  c(o$par, value = o$value, conv = o$convergence)
+}
+
+# 2SLS with the saturated instruments, its heteroskedasticity-robust standard errors, and the robust Wald tests of beta
+tsls <- function(d) {
+  Z <- cbind(1, d$z1, d$z2, d$z1*d$z2)
+  X <- cbind(1, d$w)
+  Xh <- Z %*% solve(crossprod(Z), crossprod(Z, X))
+  b <- drop(solve(crossprod(Xh, X), crossprod(Xh, d$y)))
+  e <- drop(d$y - X %*% b)
+  A <- solve(crossprod(Xh))
+  se <- sqrt(diag(A %*% crossprod(Xh * e) %*% A))
+  c(alpha = b[1], beta = b[2], se = se[2],
+    W0 = ((b[2] - theta0[["beta"]]) / se[2])^2, W1 = ((b[2] - beta.alt) / se[2])^2)
+}
+
+testIV <- function(seed = 1) {
   set.seed(seed)
-  X1 <- rexp(n)
-  X2 <- rexp(n)
-  U <- rt(n, df = 5) * sqrt(1 + X1 + X2)
-  Y <- 0 + 1*X1 + X2^(0.5) + U
-  X <- cbind(X1, X2)
-  d <- as.data.frame(cbind(X1, X2, Y))
-  rho <- function(theta, data) {
-    data$Y - theta[1] - theta[2]*data$X1 - theta[3]*data$X2^theta[4]
-  }
-  theta0 <- rep(0, 4)
-
-  true <- c(0, 1, 1, .5)
-  names(true) <- paste0("b", 0:3)
-  mod <- lm(Y ~ X1 + X2)
-  ols <- c(unname(mod$coefficients), 1)
-  names(ols) <- names(true)
-  onls <- tryCatch(coef(nls(Y ~ b0 + b1*X1 + b2*X2^b3, start = ols)), error = function(e) return(ols))
-  nls.raw <- onls  # The NLS estimator itself; the clipped version is only a starting value
-  if (onls[4] < 0) onls[4] <- 0
-  if (onls[4] > 3 - 1e-8) onls[4] <- 3 - 1e-8
-
-  out <- list()
-  for (k in ks) {
+  dlist <- lapply(ns, genIV)
+  names(dlist) <- paste0("n", ns)
+  lapply(dlist, function(d) {
     tic0 <- Sys.time()
-    # Adaptive bandwidth
-    bn <- pickMinBW(X, k = k)
-    w <- kernelWeights(X, bw = bn, kernel = "epanechnikov")
-    w <- w / rowSums(w)
-    lo <- c(-Inf, -Inf, -Inf, -1e-8)
-    hi <- c(Inf, Inf, Inf, 3)
+    n <- nrow(d)
+    cat("Doing seed ", seed, ", n = ", n, "\n", sep = "")
+    fmax <- qchisq(n^-1.1, df = q, lower.tail = FALSE)
+    iv <- tsls(d)
+    start <- iv[c("alpha", "beta")]
+    a0 <- function(b) mean(d$y - b*d$w)  # Restricted 2SLS intercept given beta: the start of the profiled searches
 
-    # Strategy 1: SEuL
-    SEuL <- function(theta) SGEL(rho, theta = theta, data = d, sel.weights = w, type = "EuL")
-    SEL  <- function(theta) SGEL(rho, theta = theta, data = d, sel.weights = w, chull.fail = "taylor")
-    SEuLgr <- function(theta) pnd::Grad(SEuL, theta, h = 1e-5, elementwise = FALSE, vectorised = FALSE, multivalued = FALSE, cores = cores)
-    SELgr  <- function(theta) pnd::Grad(SEL,  theta, h = 1e-5, elementwise = FALSE, vectorised = FALSE, multivalued = FALSE, cores = cores)
-    # plot(pnd::gradstep(SEuL, theta0, method = "K", cores = 4))
-    # plot(pnd::gradstep(SEL, theta0, method = "K", cores = 4))
-    cat("Seed ", seed, ", k = ", k, " -- starting optimisation...\n", sep = "")
-    oseul  <- optim(theta0,    SEuL, gr = SEuLgr, lower = lo, upper = hi, method = "L-BFGS-B", control = list(fnscale = -1, maxit = 500))
-    cat("Seed ", seed, ", k = ", k, " -- doing zero start...\n", sep = "")
-    osel   <- optim(theta0,    SEL,  gr = SELgr,  lower = lo, upper = hi,  method = "L-BFGS-B", control = list(fnscale = -1, maxit = 500))
-    cat("Seed ", seed, ", k = ", k, " -- doing OLS start...\n", sep = "")
-    osel1  <- optim(ols,       SEL,  gr = SELgr,  lower = lo, upper = hi,  method = "L-BFGS-B", control = list(fnscale = -1, maxit = 500))
-    cat("Seed ", seed, ", k = ", k, " -- doing SEuL start...\n", sep = "")
-    osel2  <- optim(oseul$par, SEL,  gr = SELgr,  lower = lo, upper = hi,  method = "L-BFGS-B", control = list(fnscale = -1, maxit = 500))
-    cat("Seed ", seed, ", k = ", k, " -- doing NLS start...\n", sep = "")
-    osel3  <- optim(onls,      SEL,  gr = SELgr,  lower = lo, upper = hi,  method = "L-BFGS-B", control = list(fnscale = -1, maxit = 500))
-    cat("Seed ", seed, ", k = ", k, " -- doing true start...\n", sep = "")
-    osel4  <- optim(true,      SEL,  gr = SELgr,  lower = lo, upper = hi,  method = "L-BFGS-B", control = list(fnscale = -1, maxit = 500))
+    # Ordinary EL: at the truth, at the 2SLS start, and its search from there
+    el <- c(theta0 = statIV(theta0, d, "EL", fmax), start = statIV(start, d, "EL", fmax),
+            minIV(function(th) statIV(th, d, "EL", fmax), start))
+
+    # Finite criteria: the estimate and J from the 2SLS start, and the profiled minima under beta = 1 and beta = 0
+    est <- sapply(meths, function(m) {
+      cat(m, " ", sep = "")
+      fn <- function(th) statIV(th, d, m, fmax)
+      o <- minIV(fn, start)
+      M0 <- minIV(function(a) fn(c(a, theta0[["beta"]])), a0(theta0[["beta"]]))
+      M1 <- minIV(function(a) fn(c(a, beta.alt)), a0(beta.alt))
+      c(o, M0 = M0[["value"]], M1 = M1[["value"]], conv0 = M0[["conv"]], conv1 = M1[["conv"]])
+    })
+    cat("\n")
+    rownames(est)[1:2] <- c("alpha", "beta")
+
     tic1 <- Sys.time()
-    dt <- as.numeric(difftime(tic1, tic0, units = "s"))
-
-    # Analysing the number of bad cells at the starting values: non-finite ordinary local EL (narates),
-    # and its geometric cause, residuals of one sign in the neighbourhood (georates); the rest is numerical
-    getELR <- function(theta) attr(SGEL(rho, theta = theta, data = d, sel.weights = w, chull.fail = "none", attach.attributes = "ELRs"), "ELRs")
-    getGeo <- function(theta) {
-      r <- rho(theta, d)
-      sapply(1:n, function(i) {ri <- r[w[i, ] > 0]; !(min(ri) < 0 && max(ri) > 0)})
-    }
-    starts   <- list(zero = theta0, ols = ols, seul = oseul$par, nls = onls, true = true)
-    selinit  <- sapply(starts, SEL)
-    narates  <- sapply(starts, function(s) mean(!is.finite(getELR(s))))
-    georates <- sapply(starts, function(s) mean(getGeo(s)))
-    opt <- list(seul0 = oseul, zero = osel, ols = osel1, seul = osel2, nls = osel3, true = osel4)
-    out[[as.character(k)]] <- list(bn = bn, opt = opt, selinit = selinit, narates = narates, georates = georates, nls = nls.raw, time = dt)
-  }
-  return(out)
+    list(tsls = iv, el = el, est = est, fmax = fmax, time = as.numeric(difftime(tic1, tic0, units = "secs")))
+  })
 }
 
-genSafe <- function(seed, cores = 1) tryCatch(genSELest(seed, cores = cores), error = function(e) return(e))
-# system.time(a <- genSafe(1, cores = 1))
-# system.time(a <- genSafe(1, cores = 8))
+testIVsafe <- function(seed) tryCatch(testIV(seed), error = function(e) return(e))
+
+# system.time(b <- testIVsafe(1))
+# print(b)
 
 ##############################
-# Generating the results: 10 batches of seeds, all bandwidths in each seed
+# Generating the results: 10 batches of 1000 seeds, each seed for all sample sizes
 
 batches <- split(1:MC, rep(1:nbatch, each = MC/nbatch))
-files <- paste0("sel-", 1:nbatch, ".rds")
-if (!file.exists("sim2.rds") && !all(file.exists(files))) {
-  cl <- makeCluster(ncores, outfile = "")
-  clusterEvalQ(cl, library(smoothemplik))
-  clusterEvalQ(cl, library(pnd))
-  clusterExport(cl, c("genSELest", "pickMinBW", "ks"))
-  for (b in 1:nbatch) {
-    if (file.exists(files[b])) next
-    cat("Batch ", b, " of ", nbatch, " started at ", format(Sys.time()), "\n", sep = "")
-    res <- parLapplyLB(cl, batches[[b]], genSafe)
-    saveRDS(res, files[b], compress = "xz")
-  }
-  stopCluster(cl)
-}
-
-# Merging the batches into one file
-if (!file.exists("sim2.rds") && all(file.exists(files))) {
-  res.all <- list()
-  for (f in files) res.all <- c(res.all, readRDS(f))
-  saveRDS(res.all, "sim2.rds", compress = "xz")
+for (k in 1:nbatch) {
+  fn <- paste0("sim2-", k, ".rds")
+  if (file.exists(fn) || file.exists("sim2.rds")) next
+  cat("Batch ", k, " of ", nbatch, " started at ", format(Sys.time()), "\n", sep = "")
+  res <- mclapply(batches[[k]], testIVsafe, mc.cores = ncores, mc.preschedule = FALSE)
+  saveRDS(res, fn, compress = "xz")
 }
 
 ##############################
 # Analysing the results
 
-if (file.exists("sim2.rds")) {
-  res.all <- readRDS("sim2.rds")
-  stopifnot(length(res.all) == MC)
-  bad.iters <- which(sapply(res.all, inherits, "error"))
-  print(head(res.all[bad.iters]))
-  if (length(bad.iters)) res.all <- res.all[-bad.iters]
+files <- paste0("sim2-", 1:nbatch, ".rds")
+if (!file.exists("sim2.rds") && all(file.exists(files))) {
+  res.all <- do.call(c, lapply(files, readRDS))
+  saveRDS(res.all, "sim2.rds", compress = "xz")
+}
 
-  true <- c(0, 1, 1, .5)
-  nms0 <- c("zero", "ols", "seul", "nls", "true")
-  nms <- c("beta0", "beta1", "beta2", "beta3")
+if (!file.exists("sim2.rds")) stop("No merged simulation file exists.")
 
-  for (k in ks) {
-    cat("\n========== k = ", k, " neighbours: ", length(res.all), " replications, ", length(bad.iters), " failed\n", sep = "")
-    res <- lapply(res.all, `[[`, as.character(k))
-    MC <- length(res)
-    print(mean(sapply(res, `[[`, "time")))
+res.all <- readRDS("sim2.rds")
+ok <- vapply(res.all, function(r) is.list(r) && !inherits(r, c("error", "try-error")), logical(1))
+cat(sum(ok), " replications, ", sum(!ok), " failed\n", sep = "")
+if (any(!ok)) print(head(res.all[!ok], 3))
+res.all <- res.all[ok]
+MCd <- length(res.all)
 
-    # Estimates from the five starts, then the SEuL and NLS estimators themselves
-    olist <- lapply(c(nms0, "seul0"), function(s) do.call(rbind, lapply(res, function(x) x$opt[[s]]$par)))
-    olist[[7]] <- do.call(rbind, lapply(res, `[[`, "nls"))
-    olist <- lapply(olist, function(x) {colnames(x) <- nms; x})
-    names(olist) <- c(nms0, "SEuL.est", "NLS.est")
+tex.lab <- c(TSLS = "2SLS", CUE = "CUE", AEL = "AEL", QEL = "QEL", EEL = "EEL", ExEL1 = "ExEL1", ExEL2 = "ExEL2",
+             ELinf0 = "EL infinite at $\\theta_0$, \\%", ELinfstart = "EL infinite at the 2SLS start, \\%",
+             ELfail = "EL search fails, \\%", Jabove = "$J_n^* > \\fmax$, \\%", profdiff = "$J_n^* + Q_{\\chi^2_1}(.95) \\ge \\fmax$, \\%")
+# Print selected rows by name; an unknown name is an error, not a silent mismatch
+printTab <- function(tab, rows, labels = tex.lab, ...) {
+  stopifnot(all(rows %in% rownames(tab)), all(rows %in% names(labels)))
+  cat(gsub("(?<![0-9])0\\.", ".", paste0(labels[rows], " & ", pnd:::printMat(tab[rows, , drop = FALSE], sep = " & ", end = "\\\\", print = FALSE, ...)), perl = TRUE), sep = "\n")
+}
 
-    ################# Overall table
+des <- paste0("n", ns)
+fmax <- sapply(des, function(j) res.all[[1]][[j]]$fmax)
+print(round(fmax, 2))
 
-    narates  <- do.call(rbind, lapply(res, "[[", "narates"))
-    georates <- do.call(rbind, lapply(res, "[[", "georates"))
-    round(colMeans(narates > 0)*100, 1) |> print()   # Percentage of simulations where at the initial value, at least one local EL was non-finite
-    round(colMeans(georates > 0)*100, 1) |> print()  # ... of which geometric: at least one neighbourhood with residuals of one sign
-    # In this percentage of simulations there were non-finite ELR values at all initial values
-    mean(apply(narates, 1, function(x) all(x != 0))) |> print()
+# Panel A: ordinary EL and the agreement region of Theorem 1, % of samples
+el <- lapply(des, function(j) do.call(rbind, lapply(res.all, function(r) r[[j]]$el)))
+names(el) <- des
+J1 <- sapply(des, function(j) sapply(res.all, function(r) r[[j]]$est["value", "ExEL1"]))
+tabA <- 100 * rbind(
+  ELinf0     = sapply(el, function(x) mean(is.infinite(x[, "theta0"]))),
+  ELinfstart = sapply(el, function(x) mean(is.infinite(x[, "start"]))),
+  ELfail     = sapply(el, function(x) mean(x[, "conv"] != 0 | !is.finite(x[, "value"]))),
+  Jabove     = colMeans(J1 > rep(fmax, each = MCd)),
+  profdiff   = colMeans(J1 + crit[["beta"]] >= rep(fmax, each = MCd)))
+cat("% Panel A\n")
+printTab(tabA, rownames(tabA), digits = 1)
 
-    iters <- do.call(rbind, lapply(res, function(x) sapply(x$opt[-1], function(y) y$counts[2])))
-    colnames(iters) <- nms0
-    print(apply(iters, 2, median))
+# Theorem 1(i) in the observed samples: where J* < fmax and the EL search converged, the estimates agree
+agree <- sapply(des, function(j) {
+  e <- el[[j]]
+  b1 <- sapply(res.all, function(r) r[[j]]$est["beta", "ExEL1"])
+  sel <- J1[, j] < fmax[j] & e[, "conv"] == 0 & is.finite(e[, "value"])
+  max(abs(e[sel, "beta"] - b1[sel]))
+})
+cat("Largest |beta_EL - beta_ExEL1| where both apply:", signif(agree, 3), "\n")
 
-    # Percentage of non-zero convergence codes of optim()
-    conv <- do.call(rbind, lapply(res, function(x) sapply(x$opt[-1], `[[`, "convergence")))
-    colnames(conv) <- nms0
-    print(round(colMeans(conv != 0)*100, 1))
+# Panel B: median estimate of beta (median absolute error)
+bhat <- lapply(des, function(j) cbind(TSLS = sapply(res.all, function(r) r[[j]]$tsls[["beta"]]),
+                                      t(sapply(res.all, function(r) r[[j]]$est["beta", meths]))))
+names(bhat) <- des
+tabB <- sapply(bhat, function(x) {
+  med <- apply(x, 2, median, na.rm = TRUE)
+  mae <- apply(abs(x - theta0[["beta"]]), 2, median, na.rm = TRUE)
+  paste0(sprintf("%1.2f", med), " (", sprintf("%1.2f", mae), ")")
+})
+rownames(tabB) <- colnames(bhat[[1]])
+cat("% Panel B\n")
+for (m in c("TSLS", "CUE", "AEL", "QEL", "EEL", "ExEL1", "ExEL2")) cat(tex.lab[m], " & ", paste(gsub("-", "$-$", tabB[m, ]), collapse = " & "), "\\\\\n", sep = "")
+cat("Failed searches (no estimate), %:\n")
+print(round(100 * sapply(bhat, function(x) colMeans(is.na(x))), 2))
 
-    # Percentage of simulations with at least one crazy coefficient
-    pctcrazy <- function(df) {
-      d <- sweep(df, 2, true, "-")
-      apply(d, 2, function(x) mean(abs(x) > 10))
-    }
-    crazy <- do.call(cbind, lapply(olist, pctcrazy))
-    round(apply(crazy, 2, max)*100, 1) |> print()
+# Accuracy where the continuation determines the estimate (J* > fmax): median absolute error of beta
+for (j in des) {
+  sel <- J1[, j] > fmax[j]
+  if (any(sel)) cat(j, ": ", sum(sel), " samples with J* > fmax; median absolute error: ",
+                    paste(names(bhat[[j]][1, ]), sprintf("%1.2f", apply(abs(bhat[[j]][sel, , drop = FALSE] - theta0[["beta"]]), 2, median, na.rm = TRUE)), collapse = ", "), "\n", sep = "")
+}
 
-    ###################### Estimate table
+# Panel C: rejection rates at the 5% level: J test (size), test of beta = 1 (size), test of beta = 0 (power);
+# an infinite or undefined statistic counts as a rejection
+rej <- lapply(des, function(j) {
+  e <- simplify2array(lapply(res.all, function(r) r[[j]]$est[c("value", "M0", "M1"), meths]))
+  iv <- sapply(res.all, function(r) r[[j]]$tsls[c("W0", "W1")])
+  rbind(cbind(J = rowMeans(!(e["value", , ] <= crit[["J"]])),
+              size = rowMeans(!(e["M0", , ] - e["value", , ] <= crit[["beta"]])),
+              power = rowMeans(!(e["M1", , ] - e["value", , ] <= crit[["beta"]]))),
+        TSLS = c(NA, mean(iv["W0", ] > crit[["beta"]]), mean(iv["W1", ] > crit[["beta"]])))
+})
+tabC <- do.call(cbind, rej)
+cat("% Panel C\n")
+printTab(tabC, c("TSLS", "CUE", "AEL", "QEL", "EEL", "ExEL1", "ExEL2"), digits = 3)
+cat("Maximum Monte Carlo standard error of a rejection rate:", round(max(sqrt(tabC*(1-tabC)/MCd), na.rm = TRUE), 4), "\n")
 
-    med <- function(df) apply(df, 2, median)
-    medlist <-  lapply(olist, med)
+# Distribution of the minimised criterion (J) against chi^2_{q-p}: quantiles at .50, .90, .95, .99
+for (j in des) {
+  Jm <- sapply(res.all, function(r) r[[j]]$est["value", meths])
+  cat("\n", j, ": quantiles of J\n", sep = "")
+  print(round(rbind(t(apply(Jm, 1, quantile, probs = c(0.5, 0.9, 0.95, 0.99))), chi2 = qchisq(c(0.5, 0.9, 0.95, 0.99), q - 2)), 2))
+}
 
-    errm <- function(df) {
-      d <- sweep(df, 2, true, "-")
-      apply(d, 2, function(x) median(abs(x)))
-    }
-    medaelist <- lapply(olist, errm)
-
-    med.tab <- sapply(seq_along(medlist), function(i) paste0(sprintf("%1.2f", medlist[[i]]), " (", sprintf("%1.2f", medaelist[[i]]), ")"))
-    med.tab <- gsub("-", "$-$", med.tab)
-    pnd::printMat(med.tab, format = FALSE, sep = " & ")
-
-    # Middle 50% ranges
-    mid50 <- function(df) {
-      q2row <- as.vector(apply(df, 2, quantile, probs = c(0.25, 0.75)))
-      q2row <- sapply(q2row, function(x) if (abs(x) < 10) sprintf("%1.2f", x) else if (abs(x) < 100) sprintf("%1.1f", x) else sprintf("%1.0f", x))
-      q2row <- matrix(q2row, nrow = 2)
-      paste0("[", apply(q2row, 2, paste0, collapse = ", "), "]")
-    }
-    midr <- do.call(cbind, lapply(olist, mid50))
-    midr <- gsub("-", "$-$", midr)
-    pnd::printMat(midr, format = FALSE, sep = " & ")
-  }
+# Non-zero optim() codes in the finite criteria, %, and time
+for (j in des) {
+  cc <- simplify2array(lapply(res.all, function(r) r[[j]]$est[c("conv", "conv0", "conv1"), meths]))
+  cat("\n", j, ": non-zero convergence codes, % (rows: J, beta = 1, beta = 0)\n", sep = "")
+  print(round(100 * apply(cc != 0, 1:2, mean), 2))
+  cat("Median time per sample, s:", median(sapply(res.all, function(r) r[[j]]$time)), "\n")
 }
