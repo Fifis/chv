@@ -2,7 +2,7 @@ rm(list = ls())
 tryCatch(setwd("~/Dropbox/HSE/articles/el-convex-hull-violations/article-codes-plots"), error = function(e) return(NULL))  # The .rds files live here
 
 library(parallel)
-library(smoothemplik)  # Version 0.1.0: ExGEL1(), ExGEL2(), and GEL()
+library(smoothemplik)  # Version 0.1.1: ExGEL1(), ExGEL2(), and GEL()
 library(pnd)
 
 # Set ncores to 4 or 6 for modern personal computers
@@ -176,9 +176,10 @@ if (file.exists("sim3.rds")) {
     cat("Failures at the initial value, uncluding same-sign residuals (TRUE if no solver failure):\n")
     print(round(colMeans(narates > 0)*100, 1))   # Percentage of simulations where at the initial value, at least one local EL was non-finite
     print(round(colMeans(georates > 0)*100, 1))  # ... of which geometric: at least one neighbourhood with residuals of one sign
-    # TRUE if every non-finite local EL is geometric (no numerical failure of the local solver); TRUE in sim3.rds for every k
+    # TRUE if every non-finite local EL is geometric (no numerical failure of the local solver); in sim3.rds, FALSE only for k = 5
+    # (seed 8879, zero start: the only negative residual of a neighbourhood has a weight below 1e-8, which SGEL() sets to zero)
     print(all(abs(narates - georates) < 1e-12))
-    # Percentage of simulations with non-finite ELR values at all five initial values (panel A, column "All five")
+    # Percentage of simulations with non-finite ELR values at all five initial values (Table tab:seloptim1, column "All")
     cat("% of simulations with all 5 inivial values yielding non-finite ELR\n")
     print(round(mean(apply(narates, 1, function(x) all(x != 0)))*100, 1))
     
@@ -193,7 +194,7 @@ if (file.exists("sim3.rds")) {
     cat("Percentage of non-zero convergence codes of optim():\n")
     print(round(colMeans(conv != 0)*100, 1))
 
-    # Percentage of estimates with at least one coordinate more than 10 from the truth (panel D)
+    # Percentage of estimates with at least one coordinate more than 10 from the truth (Table tab:seloptim2, last row)
     cat("Percentage of crazy simulations (10 away):\n")
     pctcrazy <- function(df) mean(apply(abs(sweep(df, 2, true, "-")) > 10, 1, any))
     print(round(sapply(olist, pctcrazy)*100, 1))

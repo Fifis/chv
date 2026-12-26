@@ -3,7 +3,7 @@ tryCatch(setwd("~/Dropbox/HSE/articles/el-convex-hull-violations/article-codes-p
 rm(list = ls())
 
 library(parallel)
-library(smoothemplik)  # Version 0.1.0: ExGEL1(), ExGEL2(), GEL(), QEL(), and EEL()
+library(smoothemplik)  # Version 0.1.1: ExGEL1(), ExGEL2(), GEL(), QEL(), and EEL()
 library(geometry)
 
 MC <- 10000     # Monte Carlo replications per design
@@ -293,7 +293,7 @@ dists <- c(N = "Normal", X = "Chi-squared", T = "Student t", L = "Log-normal")
 levs <- sprintf("%.2f", pvec)  # Nominal levels as column-name suffixes
 
 # Row labels for LaTeX
-tex.lab <- c(EL = "EL", ExEL1 = "ExEL1", ExEL2 = "ExEL2", AEL = "AEL", BEL = "BEL", QEL = "QEL", EEL = "EEL",
+tex.lab <- c(EL = "EL", ExEL1 = "ExEL1", ExEL2 = "ExEL2", AEL = "AEL", BEL = "BAEL", QEL = "QEL", EEL = "EEL",
              EL_momBart = "EL$_{\\text{momBart}}$", ExEL1_momBart = "ExEL1$_{\\text{momBart}}$",
              ELCH_bootBart = "ELCH$_{\\text{bootBart}}$", ExEL1_bootBart = "ExEL1$_{\\text{bootBart}}$",
              ELinf_boot = "EL$_{\\text{boot}}^{\\infty}$", ELCH_boot = "ELCH$_{\\text{boot}}$", ExEL1_boot = "ExEL1$_{\\text{boot}}$")
@@ -303,6 +303,7 @@ printTab <- function(tab, rows, cols = colnames(tab), labels = tex.lab, ...) {
   cat(gsub("0\\.", ".", paste0(labels[rows], " & ", pnd:::printMat(tab[rows, cols, drop = FALSE], sep = " & ", end = "\\\\", print = FALSE, ...))), sep = "\n")
 }
 
+key <- list()  # Table tab:elkey, one block of columns per dimension
 for (sim in 1:2) {
   res <- lapply(res.all, `[[`, sim)
   # testELsafe() returns error objects on failure; mclapply() returns NULL or "try-error" if a worker dies
@@ -370,32 +371,49 @@ for (sim in 1:2) {
   cov2 <- simplify2array(lapply(res, function(r) sapply(des, function(j) is.finite(r$ELR["ExEL2", j]) & r$ELR["ExEL2", j] <= r$bootcut[, "ExEL2", j])))
   cat("\nExEL2_boot coverage minus ExEL1_boot coverage, largest absolute value:", round(max(abs(apply(cov2, 1:2, mean) - cover["ExEL1_boot", , ])), 4), "\n")
   print(round(100 * rowMeans(cov2["P0.95", , ] != sapply(res, function(r) r$cover["ExEL1_boot", "P0.95", des])), 1))
+  # ExEL2_boot coverage rows in the format of the tables above; printed for the text, not tabulated in the paper
+  cover2 <- apply(cov2, 1:2, mean)  # levels x designs
+  for (D in names(dists)) {
+    dd <- grep(paste0("^", D), des, value = TRUE)
+    row2 <- matrix(as.vector(cover2[, dd]), nrow = 1,
+                   dimnames = list("ExEL2_boot", unlist(lapply(dd, function(j) paste0("n", ns[j], "_", levs)))))
+    cat("%", dists[D], "\n")
+    printTab(row2, "ExEL2_boot", labels = c(ExEL2_boot = "ExEL2$_{\\text{boot}}$"))
+  }
 
-  # Mean absolute coverage error over the 48 cells (or the 16 cells of the smallest n) and paired Monte Carlo standard errors of
-  # its differences, linearised over replications: MAE_A - MAE_B ~ mean_r sum_c {sign_A(c) I_A(c, r) - sign_B(c) I_B(c, r)} / #cells
+  # Mean absolute coverage error, percentage points: symmetric and skewed laws by sample size (1 = smallest), and all cells
   C <- simplify2array(lapply(res, function(r) r$cover[, , des]))  # methods x levels x designs x replications
   C <- abind::abind(C, ExEL2_boot = cov2, along = 1)
   P <- apply(C, 1:3, mean)
-  nom <- matrix(pvec, nrow = length(pvec), ncol = length(des))
-  maeSE <- function(A, B, cols = seq_along(des)) {
-    sA <- sign(P[A, , cols] - nom[, cols])
-    sB <- sign(P[B, , cols] - nom[, cols])
-    X <- (apply(C[A, , cols, ], 3, function(x) sum(sA * x)) - apply(C[B, , cols, ], 3, function(x) sum(sB * x))) / length(sA)
-    mae <- c(mean(abs(P[A, , cols] - nom[, cols])), mean(abs(P[B, , cols] - nom[, cols])))
-    c(MAE.A = mae[1], MAE.B = mae[2], diff = mae[1] - mae[2], se = sd(X) / sqrt(MCd), ratio = abs(mae[1] - mae[2]) / (sd(X) / sqrt(MCd)))
+  err <- 100 * sweep(P, 2, pvec)
+  sets <- list(sym1 = "^[NT]1", skew1 = "^[XL]1", sym2 = "^[NT]2", skew2 = "^[XL]2", sym3 = "^[NT]3", skew3 = "^[XL]3", all = ".")
+  sets <- lapply(sets, grep, x = des)
+  mae <- sapply(sets, function(k) apply(abs(err[, , k]), 1, mean))
+  cat("\nMean absolute coverage error, percentage points\n")
+  print(round(mae, 2))
+  key[[sim]] <- mae[paper.rows, c("sym1", "skew1", "all")]  # Table tab:elkey
+
+  # Ratios of the differences in this error to their paired Monte Carlo standard errors, linearised over replications:
+  # MAE_A - MAE_B ~ mean_r sum_c {sign_A(c) I_A(c, r) - sign_B(c) I_B(c, r)} / #cells
+  score <- lapply(sets, function(k) 100 * apply(C[, , k, ] * as.vector(sign(err[, , k])), c(1, 4), mean))  # methods x replications
+  for (A in c("ExEL1_momBart", "ExEL1_bootBart", "ExEL1_boot")) {
+    cat("\nError of ", A, " minus that of the other methods, divided by its paired standard error\n", sep = "")
+    print(round(sapply(names(sets), function(k) {
+      se <- apply(rep(score[[k]][A, ], each = nrow(mae)) - score[[k]], 1, sd) / sqrt(MCd)
+      (mae[A, k] - mae[, k]) / se
+    }), 1))
   }
-  small <- grep("1$", des)
-  mae.tab <- rbind(
-    t(sapply(c("ELinf_boot", "BEL", "EL", "ExEL2_boot"), function(B) maeSE("ExEL1_boot", B))),
-    t(sapply(c(ELinf_boot.small = "ELinf_boot", BEL.small = "BEL"), function(B) maeSE("ExEL1_boot", B, small))),
-    t(sapply(c(bB.BEL = "BEL", bB.ELCH_bootBart = "ELCH_bootBart", bB.ExEL1_momBart = "ExEL1_momBart", bB.AEL = "AEL"), function(B) maeSE("ExEL1_bootBart", B))))
-  cat("\nMean absolute coverage error: ExEL1_boot (or ExEL1_bootBart, rows bB.) against other methods\n")
-  print(round(mae.tab, 4))
+
   # Cells where the extrapolated version covers less often, in replications
   for (pr in list(c("ExEL1_boot", "ELCH_boot"), c("ExEL1_bootBart", "ELCH_bootBart"), c("ExEL1", "EL"))) {
     d <- round(MCd * (P[pr[1], , ] - P[pr[2], , ]))
     cat(pr[1], "below", pr[2], "in", sum(d < 0), "of", length(d), "cells, by at most", -min(0, d), "replications\n")
   }
+
+  # Samples in which EL is infinite at the true mean: how often every method still covers it
+  inf <- !is.finite(sapply(res, function(r) r$ELR["EL", des]))  # designs x replications
+  cat("\nEL is infinite in", sum(inf), "samples; number of them covered at the nominal .95:\n")
+  print(apply(C[, "P0.95", , ], 1, function(x) sum(x[inf])))
 
   # Power in 1D at the 95% level (rows = methods, columns = shifts in units of sigma/sqrt(n))
   if (sim == 1) {
@@ -415,3 +433,7 @@ for (sim in 1:2) {
   }
   cat("Median time per replication, s:", median(sapply(res, `[[`, "time")), "\n")
 }
+
+cat("\n% Table tab:elkey\n")
+key <- do.call(cbind, key)
+cat(paste0(tex.lab[paper.rows], " & ", apply(key, 1, function(x) paste(sprintf("%.1f", x), collapse = " & ")), " \\\\"), sep = "\n")

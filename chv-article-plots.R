@@ -1,6 +1,6 @@
 rm(list = ls())
 
-library(smoothemplik)  # Version 0.1.0
+library(smoothemplik)  # CRAN version 0.1.1
 library(parallel)
 
 ncores <- 4
@@ -83,7 +83,7 @@ bridge <- -2*ExGEL2(x, mu = xsecond, ct = w, exgel.control = list(fmax = fmax))
 
 cairo_pdf("splice-2a.pdf", 4, 3)
 par(mar = c(4, 4, 0, 0) + .1)
-plot(xfirst, elfirst, type = "l", ylim = c(0, 100), xlim = c(0, max(xthird)), bty = "n", lwd = 3, lty = 2, xlab = "Hypothesised mean", ylab = "Chi-squared statistic")
+plot(xfirst, elfirst, type = "l", ylim = c(0, 60), xlim = c(0, max(xthird)), bty = "n", lwd = 3, lty = 2, xlab = "Hypothesised mean", ylab = "Chi-squared statistic")
 lines(xsecond, elsecond, col = 1, lty = 2)
 lines(xsecond, a*(xsecond - centre)^2, lty = 4)
 lines(xthird, a*(xthird - centre)^2, lty = 4, lwd = 3)
@@ -113,7 +113,7 @@ bridge <- -2*ExGEL2(x, mu = xsecond, ct = w, exgel.control = list(fmax = fmax))
 
 cairo_pdf("splice-2b.pdf", 4, 3)
 par(mar = c(4, 4, 0, 0) + .1)
-plot(xfirst, elfirst, type = "l", ylim = c(0, 80), xlim = c(0, max(xthird)), bty = "n", lwd = 3, lty = 2, xlab = "Hypothesised mean", ylab = "Chi-squared statistic")
+plot(xfirst, elfirst, type = "l", ylim = c(0, 50), xlim = c(0, max(xthird)), bty = "n", lwd = 3, lty = 2, xlab = "Hypothesised mean", ylab = "Chi-squared statistic")
 lines(xsecond, elsecond, col = 1, lty = 2)
 lines(xsecond, a*(xsecond - centre)^2, lty = 4)
 lines(xthird, a*(xthird - centre)^2, lty = 4, lwd = 3)
